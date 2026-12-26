@@ -1,0 +1,4 @@
+env    = "dev"
+region = "us-east-1"
+# github_oidc_provider_arn = "arn:aws:iam::ACCOUNT:oidc-provider/token.actions.githubusercontent.com"
+# github_oidc_subject      = "repo:ORG/Cloud:environment:aws-dev"

@@ -1,0 +1,74 @@
+name: Destroy AWS
+
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: Environment to tear down
+        required: true
+        type: string
+      confirm_destroy:
+        description: Type DESTROY to confirm
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - if: inputs.confirm_destroy != 'DESTROY'
+        run: |
+          echo "confirm_destroy must be DESTROY"
+          exit 1
+
+  destroy:
+    needs: guard
+    runs-on: ubuntu-latest
+    environment: aws-${{ inputs.env }}
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DESTROY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - uses: hashicorp/setup-terraform@v3
+      - name: Terraform init
+        working-directory: infra/aws
+        run: terraform init -input=false
+
+      - name: Cluster outputs (optional)
+        id: tf
+        working-directory: infra/aws
+        continue-on-error: true
+        run: echo "cluster=$(terraform output -raw eks_cluster_name)" >> "$GITHUB_OUTPUT"
+
+      - name: Workload cleanup first
+        continue-on-error: true
+        run: |
+          if [[ -n "${{ steps.tf.outputs.cluster }}" ]]; then
+            aws eks update-kubeconfig --name "${{ steps.tf.outputs.cluster }}" --region "$AWS_REGION" || true
+          fi
+          bash scripts/helm-uninstall-tolerant.sh
+
+      - name: Terraform destroy
+        working-directory: infra/aws
+        run: terraform destroy -auto-approve -var="env=${{ inputs.env }}"
+
+      - name: Lingering infra check
+        continue-on-error: true
+        run: |
+          PREFIX="multicloudlab-${{ inputs.env }}"
+          echo "EKS clusters:"
+          aws eks list-clusters --query "clusters[?contains(@, '$PREFIX')]" --output text || true
+          echo "NAT gateways (all — review cost):"
+          aws ec2 describe-nat-gateways --filter Name=state,Values=available --query 'NatGateways[].NatGatewayId' --output text || true
+          echo "Load balancers:"
+          aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerArn' --output text || true

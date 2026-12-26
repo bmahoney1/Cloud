@@ -1,0 +1,5 @@
+project_id = "REPLACE_GCP_PROJECT"
+env        = "dev"
+region     = "us-central1"
+# github_repository = "ORG/Cloud"
+# github_oidc_environment = "gcp-dev"

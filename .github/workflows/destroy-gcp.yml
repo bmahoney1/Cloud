@@ -1,0 +1,82 @@
+name: Destroy GCP
+
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: Environment to tear down
+        required: true
+        type: string
+      confirm_destroy:
+        description: Type DESTROY to confirm
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - if: inputs.confirm_destroy != 'DESTROY'
+        run: exit 1
+
+  destroy:
+    needs: guard
+    runs-on: ubuntu-latest
+    environment: gcp-${{ inputs.env }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - uses: hashicorp/setup-terraform@v3
+      - name: Terraform init
+        working-directory: infra/gcp
+        env:
+          TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+        run: terraform init -input=false
+
+      - id: tf
+        name: Cluster outputs (optional)
+        working-directory: infra/gcp
+        continue-on-error: true
+        env:
+          TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+        run: |
+          echo "cluster=$(terraform output -raw gke_cluster_name)" >> "$GITHUB_OUTPUT"
+          echo "location=$(terraform output -raw gke_location)" >> "$GITHUB_OUTPUT"
+
+      - name: GKE credentials (tolerant)
+        if: steps.tf.outputs.cluster != ''
+        continue-on-error: true
+        uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ steps.tf.outputs.cluster }}
+          location: ${{ steps.tf.outputs.location }}
+
+      - name: Workload cleanup
+        continue-on-error: true
+        run: bash scripts/helm-uninstall-tolerant.sh
+
+      - name: Terraform destroy
+        working-directory: infra/gcp
+        env:
+          TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+        run: terraform destroy -auto-approve -var="env=${{ inputs.env }}"
+
+      - name: Lingering GCP resources
+        continue-on-error: true
+        run: |
+          PREFIX="multicloudlab-${{ inputs.env }}"
+          echo "GKE clusters:"
+          gcloud container clusters list --filter="name:gke-$PREFIX" --format="table(name,location)" || true
+          echo "Forwarding rules (orphaned LBs):"
+          gcloud compute forwarding-rules list --format="table(name,region)" || true

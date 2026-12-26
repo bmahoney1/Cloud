@@ -1,0 +1,79 @@
+name: Deploy Azure
+
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: Sprint environment name (matches Terraform var env)
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: azure-${{ inputs.env }}
+    env:
+      TF_VAR_env: ${{ inputs.env }}
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+
+      - name: Terraform apply (foundation)
+        working-directory: infra/azure
+        run: |
+          terraform init -input=false
+          terraform apply -auto-approve -var="env=${{ inputs.env }}"
+
+      - name: Capture outputs
+        id: tf
+        working-directory: infra/azure
+        run: |
+          echo "acr=$(terraform output -raw acr_login_server)" >> "$GITHUB_OUTPUT"
+          echo "acr_name=$(terraform output -raw acr_name)" >> "$GITHUB_OUTPUT"
+          echo "rg=$(terraform output -raw resource_group_name)" >> "$GITHUB_OUTPUT"
+          echo "aks=$(terraform output -raw aks_name)" >> "$GITHUB_OUTPUT"
+
+      - name: Login to ACR (OIDC — no admin password)
+        run: az acr login --name "${{ steps.tf.outputs.acr_name }}"
+
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./app
+          push: true
+          tags: |
+            ${{ steps.tf.outputs.acr }}/lab-api:${{ env.IMAGE_TAG }}
+            ${{ steps.tf.outputs.acr }}/lab-api:latest
+          build-args: |
+            BUILD_SHA=${{ github.sha }}
+
+      - uses: azure/setup-kubectl@v4
+      - uses: azure/aks-set-context@v4
+        with:
+          resource-group: ${{ steps.tf.outputs.rg }}
+          cluster-name: ${{ steps.tf.outputs.aks }}
+          admin: "false"
+          use-kubelogin: "true"
+
+      - uses: azure/setup-helm@v4
+      - name: Helm rollout (workload layer — namespace owned by chart, not Terraform)
+        run: |
+          helm upgrade --install lab-api k8s/helm/lab-api \
+            --set image.repository="${{ steps.tf.outputs.acr }}/lab-api" \
+            --set image.tag="${{ env.IMAGE_TAG }}" \
+            --set env.buildSha="${{ github.sha }}" \
+            --wait --timeout 300s

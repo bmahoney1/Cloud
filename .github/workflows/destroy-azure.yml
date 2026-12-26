@@ -1,0 +1,79 @@
+name: Destroy Azure
+
+on:
+  workflow_dispatch:
+    inputs:
+      env:
+        description: Environment to tear down
+        required: true
+        type: string
+      confirm_destroy:
+        description: Type DESTROY to confirm
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm destruction
+        if: inputs.confirm_destroy != 'DESTROY'
+        run: |
+          echo "confirm_destroy must be exactly DESTROY"
+          exit 1
+
+  destroy:
+    needs: guard
+    runs-on: ubuntu-latest
+    environment: azure-${{ inputs.env }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+
+      - name: Terraform init
+        working-directory: infra/azure
+        run: terraform init -input=false
+
+      - name: Resolve cluster (if still exists)
+        id: tf
+        working-directory: infra/azure
+        continue-on-error: true
+        run: |
+          echo "rg=$(terraform output -raw resource_group_name)" >> "$GITHUB_OUTPUT"
+          echo "aks=$(terraform output -raw aks_name)" >> "$GITHUB_OUTPUT"
+
+      - uses: azure/setup-kubectl@v4
+      - name: Reverse-order workload cleanup
+        continue-on-error: true
+        run: |
+          if [[ -n "${{ steps.tf.outputs.rg }}" && -n "${{ steps.tf.outputs.aks }}" ]]; then
+            az aks get-credentials -g "${{ steps.tf.outputs.rg }}" -n "${{ steps.tf.outputs.aks }}" --overwrite-existing --admin || true
+          fi
+          bash scripts/helm-uninstall-tolerant.sh lab-api lab-workloads
+
+      - name: Terraform destroy
+        working-directory: infra/azure
+        run: terraform destroy -auto-approve -var="env=${{ inputs.env }}"
+
+      - name: Orphan resource scan (lab scope)
+        continue-on-error: true
+        run: |
+          PREFIX="multicloudlab-${{ inputs.env }}"
+          echo "Checking for resource groups matching rg-$PREFIX ..."
+          az group list --query "[?starts_with(name, 'rg-$PREFIX')].name" -o tsv || true
+          echo "Checking AKS clusters with prefix aks-$PREFIX ..."
+          az aks list --query "[?starts_with(name, 'aks-$PREFIX')].name" -o tsv || true
+          echo "If anything lists above after destroy, delete manually in portal or az group delete."
