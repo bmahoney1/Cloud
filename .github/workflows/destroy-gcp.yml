@@ -6,6 +6,7 @@ on:
       env:
         description: Environment to tear down
         required: true
+        default: dev
         type: string
       confirm_destroy:
         description: Type DESTROY to confirm
@@ -16,17 +17,28 @@ permissions:
   id-token: write
   contents: read
 
+concurrency:
+  group: gcp-${{ inputs.env }}
+
 jobs:
   guard:
     runs-on: ubuntu-latest
     steps:
       - if: inputs.confirm_destroy != 'DESTROY'
-        run: exit 1
+        run: |
+          echo "confirm_destroy must be DESTROY"
+          exit 1
 
   destroy:
     needs: guard
     runs-on: ubuntu-latest
     environment: gcp-${{ inputs.env }}
+    env:
+      TF_VAR_env: ${{ inputs.env }}
+      TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+      TF_VAR_region: ${{ vars.GCP_REGION }}
+      TF_VAR_zone: ${{ vars.GCP_ZONE }}
+      TF_VAR_node_service_account: ${{ vars.GCP_NODE_SERVICE_ACCOUNT }}
     steps:
       - uses: actions/checkout@v4
 
@@ -38,29 +50,23 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
 
       - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+          terraform_wrapper: false
+
       - name: Terraform init
         working-directory: infra/gcp
-        env:
-          TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
-        run: terraform init -input=false
-
-      - id: tf
-        name: Cluster outputs (optional)
-        working-directory: infra/gcp
-        continue-on-error: true
-        env:
-          TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
         run: |
-          echo "cluster=$(terraform output -raw gke_cluster_name)" >> "$GITHUB_OUTPUT"
-          echo "location=$(terraform output -raw gke_location)" >> "$GITHUB_OUTPUT"
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="prefix=lab/gcp/${TF_VAR_env}"
 
       - name: GKE credentials (tolerant)
-        if: steps.tf.outputs.cluster != ''
         continue-on-error: true
         uses: google-github-actions/get-gke-credentials@v2
         with:
-          cluster_name: ${{ steps.tf.outputs.cluster }}
-          location: ${{ steps.tf.outputs.location }}
+          cluster_name: gke-multicloudlab-${{ inputs.env }}
+          location: ${{ vars.GCP_ZONE }}
 
       - name: Workload cleanup
         continue-on-error: true
@@ -68,14 +74,12 @@ jobs:
 
       - name: Terraform destroy
         working-directory: infra/gcp
-        env:
-          TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
-        run: terraform destroy -auto-approve -var="env=${{ inputs.env }}"
+        run: terraform destroy -input=false -auto-approve
 
       - name: Lingering GCP resources
         continue-on-error: true
         run: |
-          PREFIX="multicloudlab-${{ inputs.env }}"
+          PREFIX="multicloudlab-${TF_VAR_env}"
           echo "GKE clusters:"
           gcloud container clusters list --filter="name:gke-$PREFIX" --format="table(name,location)" || true
           echo "Forwarding rules (orphaned LBs):"

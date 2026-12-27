@@ -10,10 +10,6 @@ output "eks_cluster_endpoint" {
   value = module.eks.cluster_endpoint
 }
 
-output "github_actions_role_arn" {
-  value = try(aws_iam_role.github_actions[0].arn, null)
-}
-
 output "vpc_id" {
   value = module.vpc.vpc_id
 }

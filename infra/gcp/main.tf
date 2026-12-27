@@ -7,12 +7,28 @@ resource "google_artifact_registry_repository" "api" {
 }
 
 resource "google_container_cluster" "gke" {
-  name     = "gke-${local.name_prefix}"
-  location = var.region
+  name = "gke-${local.name_prefix}"
+  # A zone (not a region) keeps this to one node instead of one per zone
+  location = var.zone
 
-  # Sprint-sized cluster; autoscaling can be enabled later
-  remove_default_node_pool = true
-  initial_node_count       = 1
+  initial_node_count = var.node_count
+
+  # Allow the destroy workflow to delete the cluster
+  deletion_protection = false
+
+  node_config {
+    machine_type    = var.machine_type
+    disk_size_gb    = 30
+    disk_type       = "pd-standard"
+    service_account = var.node_service_account
+    oauth_scopes = [
+      "https://www.googleapis.com/auth/cloud-platform",
+    ]
+    labels = local.labels
+    metadata = {
+      disable-legacy-endpoints = "true"
+    }
+  }
 
   workload_identity_config {
     # GCP: pods use KSA -> GSA binding (contrast with AWS IRSA trust on OIDC issuer)
@@ -22,24 +38,6 @@ resource "google_container_cluster" "gke" {
   ip_allocation_policy {}
 
   resource_labels = local.labels
-}
-
-resource "google_container_node_pool" "primary" {
-  name       = "primary"
-  location   = var.region
-  cluster    = google_container_cluster.gke.name
-  node_count = var.node_count
-
-  node_config {
-    machine_type = var.machine_type
-    oauth_scopes = [
-      "https://www.googleapis.com/auth/cloud-platform",
-    ]
-    labels = local.labels
-    metadata = {
-      disable-legacy-endpoints = "true"
-    }
-  }
 }
 
 # Workload Identity: Kubernetes SA lab-workloads/lab-api can impersonate this GSA when annotated
@@ -52,58 +50,7 @@ resource "google_service_account_iam_member" "lab_api_wi" {
   service_account_id = google_service_account.lab_api.name
   role               = "roles/iam.workloadIdentityUser"
   member             = "serviceAccount:${var.project_id}.svc.id.goog[lab-workloads/lab-api]"
-}
 
-# GitHub Actions Workload Identity Federation — no JSON key in repo
-resource "google_iam_workload_identity_pool" "github" {
-  count                     = var.github_repository != "" ? 1 : 0
-  workload_identity_pool_id = "github-${var.env}"
-  display_name              = "GitHub Actions ${var.env}"
-}
-
-resource "google_iam_workload_identity_pool_provider" "github" {
-  count                              = var.github_repository != "" ? 1 : 0
-  workload_identity_pool_id          = google_iam_workload_identity_pool.github[0].workload_identity_pool_id
-  workload_identity_pool_provider_id = "github"
-  display_name                       = "GitHub OIDC"
-
-  oidc {
-    issuer_uri = "https://token.actions.githubusercontent.com"
-  }
-
-  attribute_mapping = {
-    "google.subject"       = "assertion.sub"
-    "attribute.actor"      = "assertion.actor"
-    "attribute.repository" = "assertion.repository"
-    "attribute.environment" = "assertion.environment"
-  }
-
-  attribute_condition = "assertion.repository == \"${var.github_repository}\""
-}
-
-resource "google_service_account" "github" {
-  count        = var.github_repository != "" ? 1 : 0
-  account_id   = "github-${var.env}"
-  display_name = "GitHub Actions deploy ${var.env}"
-}
-
-resource "google_service_account_iam_member" "github_wif" {
-  count              = var.github_repository != "" ? 1 : 0
-  service_account_id = google_service_account.github[0].name
-  role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github[0].name}/attribute.repository/${var.github_repository}"
-}
-
-resource "google_project_iam_member" "github_artifact_writer" {
-  count   = var.github_repository != "" ? 1 : 0
-  project = var.project_id
-  role    = "roles/artifactregistry.writer"
-  member  = "serviceAccount:${google_service_account.github[0].email}"
-}
-
-resource "google_project_iam_member" "github_gke_developer" {
-  count   = var.github_repository != "" ? 1 : 0
-  project = var.project_id
-  role    = "roles/container.developer"
-  member  = "serviceAccount:${google_service_account.github[0].email}"
+  # The workload pool only exists once a cluster with Workload Identity exists
+  depends_on = [google_container_cluster.gke]
 }

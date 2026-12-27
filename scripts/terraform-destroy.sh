@@ -7,7 +7,7 @@ ENV_NAME="${2:-}"
 CONFIRM="${3:-}"
 
 if [[ -z "$CLOUD" || -z "$ENV_NAME" ]]; then
-  echo "Usage: $0 <azure|aws|gcp> <env> [DESTROY]"
+  echo "Usage: $0 <azure|aws|gcp> <env> [DESTROY] [terraform init args...]"
   echo "Pass DESTROY as third argument to skip interactive prompt."
   exit 1
 fi
@@ -30,5 +30,6 @@ if [[ "$CONFIRM" != "DESTROY" ]]; then
 fi
 
 cd "$TF_DIR"
-terraform init -input=false
+# Backend settings are not in code; pass them after DESTROY, e.g. -backend-config="bucket=..."
+terraform init -input=false -reconfigure "${@:4}"
 terraform destroy -auto-approve -var="env=${ENV_NAME}"

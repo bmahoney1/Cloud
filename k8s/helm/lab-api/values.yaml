@@ -22,5 +22,3 @@ resources:
 env:
   appVersion: "0.1.0"
   buildSha: ""
-
-namespace: lab-workloads

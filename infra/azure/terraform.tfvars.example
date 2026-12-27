@@ -1,3 +1,2 @@
 env      = "dev"
 location = "eastus"
-# github_oidc_subject = "repo:ORG/Cloud:environment:azure-dev"

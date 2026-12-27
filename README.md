@@ -7,10 +7,11 @@ This repository is a **shared, containerized API** deployed to **Azure (AKS)**, 
 | Path | Purpose |
 |------|---------|
 | `app/` | FastAPI service (`/healthz`, `/version`) and multi-stage non-root `Dockerfile` |
-| `k8s/helm/lab-api` | Workload chart: `Namespace`, `Deployment`, `Service`, probes, requests/limits |
-| `infra/azure/` | Resource group, ACR, AKS, Key Vault, `AcrPull`, GitHub OIDC UAMI (optional) |
-| `infra/aws/` | VPC, ECR, EKS, IRSA + Pod Identity agent, GitHub OIDC IAM role (optional) |
-| `infra/gcp/` | Artifact Registry, GKE, Workload Identity for app + GitHub WIF (optional) |
+| `bootstrap/` | One-time setup per cloud: state storage, GitHub login identity, GitHub environment variables |
+| `k8s/helm/lab-api` | Workload chart: `Deployment`, `Service`, probes, requests/limits |
+| `infra/azure/` | Resource group, ACR, AKS, `AcrPull` |
+| `infra/aws/` | VPC, ECR, EKS, IRSA + Pod Identity agent |
+| `infra/gcp/` | Artifact Registry, GKE, Workload Identity for app |
 | `scripts/` | `kind`/`k3d` smoke tests, safe `terraform destroy` wrapper, tolerant Helm uninstall |
 | `.github/workflows/` | `ci.yml` plus per-cloud `deploy-*.yml` / `destroy-*.yml` (`workflow_dispatch` only) |
 
@@ -19,8 +20,8 @@ This repository is a **shared, containerized API** deployed to **Azure (AKS)**, 
 ### 1. Terraform vs Kubernetes ownership
 
 - **Terraform** creates durable **platform** resources: networking, registries, managed Kubernetes control planes, IAM/OIDC wiring, and cloud-specific pull permissions (for example Azure **`AcrPull`** on the kubelet identity).
-- **Helm** (under `k8s/`) owns **application** resources: namespace `lab-workloads`, Deployment, Service, probes, and resource quotas. Those change every sprint without reprovisioning the cluster.
-- **Namespaces are not created in Terraform** so CI can roll forward/back workload definitions independently. The Helm chart includes the `Namespace` object so the first deploy is self-contained once the cluster API is reachable.
+- **Helm** (under `k8s/`) owns **application** resources: Deployment, Service, probes, and resource requests/limits, in namespace `lab-workloads`. Those change every sprint without reprovisioning the cluster.
+- **Namespaces are not created in Terraform** so CI can roll forward/back workload definitions independently. The deploy workflows use `helm --create-namespace`, so the first deploy is self-contained once the cluster API is reachable.
 
 ### 2. Separate deploy and destroy workflows
 
@@ -30,11 +31,11 @@ This repository is a **shared, containerized API** deployed to **Azure (AKS)**, 
 
 ### 3. State isolation
 
-- **One remote backend per cloud** (placeholders in `infra/*/versions.tf`):
+- **One remote backend per cloud** (settings passed by the workflows with `-backend-config`):
   - Azure: storage container key `lab/azure/<env>.tfstate`
   - AWS: S3 key `lab/aws/<env>.tfstate` + DynamoDB lock table
   - GCP: GCS prefix `lab/gcp/<env>`
-- **Never commit** `.tfstate` or `.terraform/` (see `.gitignore`). Bootstrap state storage once per organization; it is **outside** sprint Terraform and **remains after destroy** (small ongoing storage cost).
+- **Never commit** `.tfstate` or `.terraform/` (see `.gitignore`). `bootstrap/` creates state storage once; it is **outside** sprint Terraform and **remains after destroy** (small ongoing storage cost).
 - Use **distinct `env` values** per sprint (`sprint-2025-12-a`) so state keys do not collide.
 
 ### 4. Cost and teardown discipline (3-day sprints)
@@ -47,15 +48,39 @@ This repository is a **shared, containerized API** deployed to **Azure (AKS)**, 
    - **GCP**: forwarding rules, static IPs, orphaned disks
 4. Check **billing / cost management** 24h after destroy; NAT and load balancers are the usual leaks.
 
-## Authentication (no static keys)
+## One-time setup
 
-| Cloud | CI push / deploy | Pod → cloud APIs |
-|-------|------------------|------------------|
-| Azure | `azure/login` + federated UAMI (`AZURE_CLIENT_ID`, tenant, subscription vars) | Kubelet/UAMI **`AcrPull`** (not ACR admin user) |
-| AWS | `configure-aws-credentials` with OIDC **`role-to-assume`** | **IRSA** OIDC trust + optional **EKS Pod Identity** agent |
-| GCP | `google-github-actions/auth` **Workload Identity Federation** | K8s SA `lab-workloads/lab-api` → GSA **`roles/iam.workloadIdentityUser`** |
+No cloud keys are stored in GitHub. Each cloud trusts GitHub's login token (OIDC) for one environment of this repository.
 
-Wire `github_oidc_*` variables in Terraform examples when bootstrapping federated credentials; GitHub Environment **variables** hold account/subscription/project IDs and provider/resource names.
+Install the tools and log in:
+
+```bash
+brew install awscli azure-cli gh gcloud-cli
+gh auth login -s workflow
+aws login
+az login
+gcloud auth login
+```
+
+Then run the script for each cloud from the repository root. Each one asks for confirmation, is safe to re-run, and saves its values to the matching GitHub environment (`aws-dev`, `azure-dev`, `gcp-dev`).
+
+```bash
+bash bootstrap/aws.sh
+bash bootstrap/azure.sh
+bash bootstrap/gcp.sh YOUR_GCP_PROJECT_ID
+```
+
+For another environment name, prefix with `ENV_NAME=sprint-001`.
+
+What these create is **not** removed by the destroy workflows. The GitHub identities have broad permissions for lab use; tighten them before using this for anything real.
+
+Then push to `main` and run **Actions → Deploy <cloud>**. The workflow ends by calling `/healthz` and `/version` on the deployed API.
+
+The Service is `ClusterIP`, so there is no public address. With cluster credentials:
+
+```bash
+kubectl -n lab-workloads port-forward svc/lab-api 8080:80
+```
 
 ## Local development
 
@@ -73,14 +98,6 @@ Safe destroy locally:
 # or pass DESTROY as third arg for automation matching CI
 ./scripts/terraform-destroy.sh aws sprint-001 DESTROY
 ```
-
-## GitHub setup checklist
-
-1. Create environments: `azure-dev`, `aws-dev`, `gcp-dev` (or per-sprint names matching workflow `environment:` labels).
-2. Add protection rules (reviewers) on **destroy** environments at minimum; prefer both deploy and destroy.
-3. Configure cloud-specific **Variables** on each environment (see workflow files for `vars.*` names).
-4. Replace `REPLACE_*` backend settings in Terraform and run a one-time `terraform init` / bootstrap for remote state.
-5. Copy `infra/*/terraform.tfvars.example` to local `terraform.tfvars` (gitignored if you add `*.tfvars` to ignore—currently only examples are committed).
 
 ## CI
 

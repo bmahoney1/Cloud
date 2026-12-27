@@ -18,14 +18,6 @@ output "gke_location" {
   value = google_container_cluster.gke.location
 }
 
-output "github_service_account_email" {
-  value = try(google_service_account.github[0].email, null)
-}
-
-output "workload_identity_pool" {
-  value = try(google_iam_workload_identity_pool.github[0].name, null)
-}
-
 output "lab_name_prefix" {
   value = local.name_prefix
 }

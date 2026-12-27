@@ -23,13 +23,7 @@ variable "aks_node_count" {
 
 variable "aks_vm_size" {
   type    = string
-  default = "Standard_D2s_v3"
-}
-
-variable "github_oidc_subject" {
-  description = "GitHub OIDC subject for federated credential (repo:ORG/REPO:environment:ENV)"
-  type        = string
-  default     = ""
+  default = "Standard_D2s_v5"
 }
 
 variable "tags" {

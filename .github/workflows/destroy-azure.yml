@@ -6,6 +6,7 @@ on:
       env:
         description: Environment to tear down
         required: true
+        default: dev
         type: string
       confirm_destroy:
         description: Type DESTROY to confirm
@@ -15,6 +16,9 @@ on:
 permissions:
   id-token: write
   contents: read
+
+concurrency:
+  group: azure-${{ inputs.env }}
 
 jobs:
   guard:
@@ -30,6 +34,14 @@ jobs:
     needs: guard
     runs-on: ubuntu-latest
     environment: azure-${{ inputs.env }}
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_env: ${{ inputs.env }}
+      TF_VAR_location: ${{ vars.AZURE_LOCATION }}
+      TF_VAR_aks_vm_size: ${{ vars.AKS_VM_SIZE }}
     steps:
       - uses: actions/checkout@v4
 
@@ -42,36 +54,30 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.9.8
+          terraform_wrapper: false
 
       - name: Terraform init
         working-directory: infra/azure
-        run: terraform init -input=false
-
-      - name: Resolve cluster (if still exists)
-        id: tf
-        working-directory: infra/azure
-        continue-on-error: true
         run: |
-          echo "rg=$(terraform output -raw resource_group_name)" >> "$GITHUB_OUTPUT"
-          echo "aks=$(terraform output -raw aks_name)" >> "$GITHUB_OUTPUT"
+          terraform init -input=false \
+            -backend-config="storage_account_name=${{ vars.TF_STATE_STORAGE_ACCOUNT }}" \
+            -backend-config="key=lab/azure/${TF_VAR_env}.tfstate"
 
-      - uses: azure/setup-kubectl@v4
       - name: Reverse-order workload cleanup
         continue-on-error: true
         run: |
-          if [[ -n "${{ steps.tf.outputs.rg }}" && -n "${{ steps.tf.outputs.aks }}" ]]; then
-            az aks get-credentials -g "${{ steps.tf.outputs.rg }}" -n "${{ steps.tf.outputs.aks }}" --overwrite-existing --admin || true
+          if az aks get-credentials -g "rg-multicloudlab-${TF_VAR_env}" -n "aks-multicloudlab-${TF_VAR_env}" --overwrite-existing; then
+            bash scripts/helm-uninstall-tolerant.sh
           fi
-          bash scripts/helm-uninstall-tolerant.sh lab-api lab-workloads
 
       - name: Terraform destroy
         working-directory: infra/azure
-        run: terraform destroy -auto-approve -var="env=${{ inputs.env }}"
+        run: terraform destroy -input=false -auto-approve
 
       - name: Orphan resource scan (lab scope)
         continue-on-error: true
         run: |
-          PREFIX="multicloudlab-${{ inputs.env }}"
+          PREFIX="multicloudlab-${TF_VAR_env}"
           echo "Checking for resource groups matching rg-$PREFIX ..."
           az group list --query "[?starts_with(name, 'rg-$PREFIX')].name" -o tsv || true
           echo "Checking AKS clusters with prefix aks-$PREFIX ..."

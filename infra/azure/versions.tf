@@ -6,31 +6,17 @@ terraform {
       source  = "hashicorp/azurerm"
       version = "~> 4.14"
     }
-    azuread = {
-      source  = "hashicorp/azuread"
-      version = "~> 3.0"
-    }
-    # kubernetes provider is configured post-apply via kube_admin_config from AKS
-    kubernetes = {
-      source  = "hashicorp/kubernetes"
-      version = "~> 2.35"
-    }
   }
 
-  # Remote state: one storage account per lab org; key isolates env (e.g. lab/azure/dev.tfstate)
+  # storage_account_name and key are passed with -backend-config (see deploy workflow)
   backend "azurerm" {
-    resource_group_name  = "tfstate-rg"
-    storage_account_name = "REPLACE_TFSTATE_STORAGE"
-    container_name       = "tfstate"
-    key                  = "lab/azure/REPLACE_ENV.tfstate"
-    use_azuread_auth     = true
+    resource_group_name = "tfstate-rg"
+    container_name      = "tfstate"
+    use_azuread_auth    = true
   }
 }
 
+# Subscription and OIDC login come from the ARM_* environment variables
 provider "azurerm" {
-  features {
-    key_vault {
-      purge_soft_delete_on_destroy = true
-    }
-  }
+  features {}
 }

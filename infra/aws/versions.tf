@@ -12,16 +12,15 @@ terraform {
     }
   }
 
+  # bucket, key, region and dynamodb_table are passed with -backend-config (see deploy workflow)
   backend "s3" {
-    bucket         = "REPLACE_TFSTATE_BUCKET"
-    key            = "lab/aws/REPLACE_ENV.tfstate"
-    region         = "us-east-1"
-    dynamodb_table = "REPLACE_TFSTATE_LOCK"
-    encrypt        = true
+    encrypt = true
   }
 }
 
 provider "aws" {
+  region = var.region
+
   default_tags {
     tags = {
       managed_by = "terraform"

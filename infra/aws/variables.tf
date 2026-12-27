@@ -14,12 +14,13 @@ variable "project" {
 
 variable "eks_version" {
   type    = string
-  default = "1.31"
+  default = "1.36"
 }
 
+# c7i-flex.large is allowed on the AWS Free plan (t3.medium is not)
 variable "node_instance_types" {
   type    = list(string)
-  default = ["t3.medium"]
+  default = ["c7i-flex.large"]
 }
 
 variable "node_desired_size" {
@@ -35,18 +36,6 @@ variable "node_min_size" {
 variable "node_max_size" {
   type    = number
   default = 2
-}
-
-variable "github_oidc_provider_arn" {
-  description = "Existing IAM OIDC provider ARN for token.actions.githubusercontent.com (create once per account)"
-  type        = string
-  default     = ""
-}
-
-variable "github_oidc_subject" {
-  description = "GitHub OIDC sub claim (repo:ORG/REPO:environment:ENV)"
-  type        = string
-  default     = ""
 }
 
 variable "tags" {

@@ -6,6 +6,7 @@ on:
       env:
         description: Environment to tear down
         required: true
+        default: dev
         type: string
       confirm_destroy:
         description: Type DESTROY to confirm
@@ -15,6 +16,9 @@ on:
 permissions:
   id-token: write
   contents: read
+
+concurrency:
+  group: aws-${{ inputs.env }}
 
 jobs:
   guard:
@@ -31,6 +35,8 @@ jobs:
     environment: aws-${{ inputs.env }}
     env:
       AWS_REGION: ${{ vars.AWS_REGION }}
+      TF_VAR_env: ${{ inputs.env }}
+      TF_VAR_region: ${{ vars.AWS_REGION }}
     steps:
       - uses: actions/checkout@v4
 
@@ -40,32 +46,34 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
 
       - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+          terraform_wrapper: false
+
       - name: Terraform init
         working-directory: infra/aws
-        run: terraform init -input=false
-
-      - name: Cluster outputs (optional)
-        id: tf
-        working-directory: infra/aws
-        continue-on-error: true
-        run: echo "cluster=$(terraform output -raw eks_cluster_name)" >> "$GITHUB_OUTPUT"
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=lab/aws/${TF_VAR_env}.tfstate" \
+            -backend-config="region=${AWS_REGION}" \
+            -backend-config="dynamodb_table=${{ vars.TF_STATE_LOCK_TABLE }}"
 
       - name: Workload cleanup first
         continue-on-error: true
         run: |
-          if [[ -n "${{ steps.tf.outputs.cluster }}" ]]; then
-            aws eks update-kubeconfig --name "${{ steps.tf.outputs.cluster }}" --region "$AWS_REGION" || true
+          if aws eks update-kubeconfig --name "eks-multicloudlab-${TF_VAR_env}" --region "$AWS_REGION"; then
+            bash scripts/helm-uninstall-tolerant.sh
           fi
-          bash scripts/helm-uninstall-tolerant.sh
 
       - name: Terraform destroy
         working-directory: infra/aws
-        run: terraform destroy -auto-approve -var="env=${{ inputs.env }}"
+        run: terraform destroy -input=false -auto-approve
 
       - name: Lingering infra check
         continue-on-error: true
         run: |
-          PREFIX="multicloudlab-${{ inputs.env }}"
+          PREFIX="multicloudlab-${TF_VAR_env}"
           echo "EKS clusters:"
           aws eks list-clusters --query "clusters[?contains(@, '$PREFIX')]" --output text || true
           echo "NAT gateways (all — review cost):"

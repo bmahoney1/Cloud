@@ -6,11 +6,15 @@ on:
       env:
         description: Sprint environment name
         required: true
+        default: dev
         type: string
 
 permissions:
   id-token: write
   contents: read
+
+concurrency:
+  group: gcp-${{ inputs.env }}
 
 jobs:
   deploy:
@@ -18,6 +22,11 @@ jobs:
     environment: gcp-${{ inputs.env }}
     env:
       IMAGE_TAG: ${{ github.sha }}
+      TF_VAR_env: ${{ inputs.env }}
+      TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+      TF_VAR_region: ${{ vars.GCP_REGION }}
+      TF_VAR_zone: ${{ vars.GCP_ZONE }}
+      TF_VAR_node_service_account: ${{ vars.GCP_NODE_SERVICE_ACCOUNT }}
     steps:
       - uses: actions/checkout@v4
 
@@ -29,13 +38,17 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v2
 
       - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+          terraform_wrapper: false
+
       - name: Terraform apply
         working-directory: infra/gcp
-        env:
-          TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
         run: |
-          terraform init -input=false
-          terraform apply -auto-approve -var="env=${{ inputs.env }}"
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="prefix=lab/gcp/${TF_VAR_env}"
+          terraform apply -input=false -auto-approve
 
       - name: Capture outputs
         id: tf
@@ -45,7 +58,6 @@ jobs:
           echo "cluster=$(terraform output -raw gke_cluster_name)" >> "$GITHUB_OUTPUT"
           echo "location=$(terraform output -raw gke_location)" >> "$GITHUB_OUTPUT"
 
-      - uses: google-github-actions/setup-gcloud@v2
       - name: Configure Docker for Artifact Registry
         run: gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
 
@@ -64,10 +76,17 @@ jobs:
           location: ${{ steps.tf.outputs.location }}
 
       - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+
       - name: Helm rollout
         run: |
           helm upgrade --install lab-api k8s/helm/lab-api \
+            --namespace lab-workloads --create-namespace \
             --set image.repository="${{ steps.tf.outputs.image_base }}" \
-            --set image.tag="${{ env.IMAGE_TAG }}" \
-            --set env.buildSha="${{ github.sha }}" \
+            --set-string image.tag="${IMAGE_TAG}" \
+            --set-string env.buildSha="${{ github.sha }}" \
             --wait --timeout 300s
+
+      - name: Smoke test
+        run: bash scripts/cluster-smoke.sh

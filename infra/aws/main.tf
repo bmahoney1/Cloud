@@ -1,5 +1,3 @@
-data "aws_caller_identity" "current" {}
-
 data "aws_availability_zones" "available" {
   state = "available"
 }
@@ -45,6 +43,10 @@ module "eks" {
   vpc_id     = module.vpc.vpc_id
   subnet_ids = module.vpc.private_subnets
 
+  # GitHub-hosted runners reach the API over the internet (access still requires IAM auth)
+  cluster_endpoint_public_access = true
+
+  # The role that runs Terraform (the GitHub Actions role) gets cluster admin for Helm
   enable_cluster_creator_admin_permissions = true
 
   # IRSA: EKS OIDC provider enables pod-level IAM roles (contrast with Azure AcrPull on kubelet identity)
@@ -67,67 +69,8 @@ resource "aws_eks_addon" "pod_identity_agent" {
   cluster_name = module.eks.cluster_name
   addon_name   = "eks-pod-identity-agent"
   tags         = local.common_tags
-}
 
-# GitHub OIDC role for ECR push and EKS deploy (no long-lived access keys)
-data "aws_iam_policy_document" "github_assume" {
-  count = var.github_oidc_provider_arn != "" && var.github_oidc_subject != "" ? 1 : 0
-
-  statement {
-    actions = ["sts:AssumeRoleWithWebIdentity"]
-    principals {
-      type        = "Federated"
-      identifiers = [var.github_oidc_provider_arn]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "token.actions.githubusercontent.com:aud"
-      values   = ["sts.amazonaws.com"]
-    }
-    condition {
-      test     = "StringLike"
-      variable = "token.actions.githubusercontent.com:sub"
-      values   = [var.github_oidc_subject]
-    }
-  }
-}
-
-resource "aws_iam_role" "github_actions" {
-  count              = length(data.aws_iam_policy_document.github_assume) > 0 ? 1 : 0
-  name               = "github-${local.name_prefix}"
-  assume_role_policy = data.aws_iam_policy_document.github_assume[0].json
-  tags               = local.common_tags
-}
-
-resource "aws_iam_role_policy" "github_ecr_eks" {
-  count = length(aws_iam_role.github_actions) > 0 ? 1 : 0
-  name  = "ecr-eks-deploy"
-  role  = aws_iam_role.github_actions[0].id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "ecr:GetAuthorizationToken",
-          "ecr:BatchCheckLayerAvailability",
-          "ecr:GetDownloadUrlForLayer",
-          "ecr:BatchGetImage",
-          "ecr:PutImage",
-          "ecr:InitiateLayerUpload",
-          "ecr:UploadLayerPart",
-          "ecr:CompleteLayerUpload"
-        ]
-        Resource = "*"
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["eks:DescribeCluster", "eks:ListClusters"]
-        Resource = "*"
-      }
-    ]
-  })
+  depends_on = [module.eks]
 }
 
 # Example IRSA role trust for a future app service account (annotated in Helm when needed)

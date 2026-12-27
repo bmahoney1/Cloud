@@ -12,22 +12,20 @@ variable "region" {
   default = "us-central1"
 }
 
+variable "zone" {
+  type    = string
+  default = "us-central1-a"
+}
+
+variable "node_service_account" {
+  description = "Email of the node service account (created by bootstrap/gcp.sh)"
+  type        = string
+}
+
 variable "project" {
   description = "Name prefix (not GCP project id)"
   type        = string
   default     = "multicloudlab"
-}
-
-variable "github_repository" {
-  description = "GitHub repo for WIF (ORG/REPO)"
-  type        = string
-  default     = ""
-}
-
-variable "github_oidc_environment" {
-  description = "GitHub Environment name bound to WIF attribute (e.g. gcp-dev)"
-  type        = string
-  default     = ""
 }
 
 variable "node_count" {
